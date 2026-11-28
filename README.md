@@ -40,14 +40,15 @@ CLI 参数只对本次运行生效，不写回 `worldgen.config.json`；唯一�
 
 首次运行自动生成，之后手动编辑。**这个文件属于本机配置，不进版本库**（`.gitignore` 已包含）：`javaPath` 通常是本机 JDK 的绝对路径，对别人没意义，也不该出现在提交里。仓库里跟踪的是模板 `worldgen.config.example.json`，字段与默认值一致，需要查字段时看它。
 
-`javaPath` 留 `null` 就走 PATH 里的 `java`；只有 PATH 上的 java 版本不对（比如系统装的是 JDK 11，跑不了 26.x）时才需要填绝对路径。
+`javaPath` 留 `null` 就走 PATH 里的 `java`；只有 PATH 上的 java 版本不对（比如系统装的是 JDK 11，跑不了 26.x）时才需要填绝对路径。一个工具目录要在多个版本间切换时可以写成对象，按 Minecraft 版本取、`default` 兜底：`{ "26.3": "...java25/bin/java.exe", "1.18.2": "...java17/bin/java.exe" }`。
 
 ```jsonc
 {
   "minecraft": { "version": "26.3", "loader": null },   // null = installer 的 latest
   "server": {
     "dir": ".server/{version}", "memoryMB": 2048,
-    "javaPath": null,                                     // null = 用 PATH 里的 java
+    "javaPath": null,                                     // null = 用 PATH 里的 java；也可写 { "<版本>": "...", "default": "..." }
+    "datapacks": [],                                      // 建世界前复制进 <world>/datapacks 的包（相对项目根）
     "levelName": "world", "seed": ""                 // 空 = setup 时生成随机种子并写回，保证可复现
   },
   "mods": {
@@ -73,6 +74,17 @@ CLI 参数只对本次运行生效，不写回 `worldgen.config.json`；唯一�
   }
 }
 ```
+
+## 数据包与结构集合
+
+建世界的包有两个放法，效果一样：
+
+- 直接丢进服务端目录下的 `datapacks/`（`.server/<版本>/datapacks/`）。这个位置原版服务端不读，纯粹当暂存区，省得一层层翻到世界目录；`.disabled` 后缀表示不用。
+- 或者写进 `server.datapacks`（目录或 zip，相对项目根）。
+
+`setup` 会在首启（建世界）之前把它们复制进 `<world>/datapacks/`，复制清单与哈希记在 `<world>/.wgs-datapacks.json`。世界生成类的包只在建世界时生效，之后换包不会重建已有区块：`pregen` 遇到不一致直接报错并提示先删世界，`analyze` 只警告（只读统计不中断）。
+
+结构集合表（把 `village_plains` 归并到 `villages`、给出 `configured` 间距）按游戏的加载顺序叠加，后者覆盖前者：原版 jar 自带的数据包 → jar 里没有时用 datagen 报告（1.18.2 等把集合定义在代码里的版本，缓存到 `<服务端目录>/.wgs-datagen/`，只导出一次）→ 存档 `datapacks/` 里启用的包（含对当前数据包格式生效的 overlay）。`.disabled` 后缀的包不读。
 
 ## 统计层
 
@@ -148,8 +160,8 @@ export default {
 
 1.16 / 1.17 的服务端在首次创建世界时就把世界生成设置固定进 `level.dat`，之后改数据包不会影响已生成的内容。用世界生成数据包时必须按下面的顺序手工操作：
 
-1. 先把数据包放进服务端目录（服务端根目录的 `datapacks/`，或世界目录下的 `datapacks/`）。
-2. 带数据包启动一次服务端，让它完成首次世界创建。`setup` 的首启正好是这一步；如果用了 `--no-boot`，需要自己起一次。
+1. 把数据包放进服务端目录的 `datapacks/`（或写进 `server.datapacks`）。
+2. 启动一次服务端，让它建出世界。`setup` 会在首启之前把包复制进世界目录，用 `setup` 即一步到位；用了 `--no-boot` 的话要自己起一次。
 3. 停服，清掉世界里的区块数据：
    - `<levelName>/region`、`<levelName>/poi`、`<levelName>/entities`
    - 下界 / 末地的 `DIM-1`、`DIM1` 目录（1.16 / 1.17 是这种旧布局，目录里同样有 region / poi / entities）

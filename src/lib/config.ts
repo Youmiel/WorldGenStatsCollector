@@ -18,6 +18,14 @@ export interface PregenTarget {
   radius: number
 }
 
+/**
+ * java 可执行文件：
+ * - 字符串：所有版本共用一个；
+ * - 对象：按 Minecraft 版本取（键是版本号，`default` 兜底）——1.18.2 要 Java 17、
+ *   26.x 要 Java 25，切版本时不必改配置。
+ */
+export type JavaPathConfig = string | Record<string, string> | null
+
 export interface Config {
   minecraft: {
     /** Minecraft 版本，例如 "26.3"；null 表示用 installer 的 latest */
@@ -28,8 +36,10 @@ export interface Config {
   server: {
     dir: string
     memoryMB: number
-    /** java 可执行文件绝对路径；null 表示用 PATH 里的 java */
-    javaPath: string | null
+    /** java 路径，见 JavaPathConfig；null 表示用 PATH 里的 java */
+    javaPath: JavaPathConfig
+    /** 建世界前放进 `<world>/datapacks/` 的数据包（相对项目根或绝对路径）；世界生成类的包只在建世界时生效 */
+    datapacks: string[]
     levelName: string
     /** 世界种子；空字符串 = 未指定，setup 时生成一个并写回 */
     seed: string
@@ -88,6 +98,7 @@ export const DEFAULT_CONFIG: Config = {
     dir: ".server/{version}",
     memoryMB: 2048,
     javaPath: null,
+    datapacks: [],
     levelName: "world",
     seed: "",
     seedSource: null,
@@ -119,6 +130,14 @@ export const configPath = (root: string) => resolve(root, "worldgen.config.json"
 /** 服务端目录：展开 {version} 占位符，默认按版本隔离 */
 export function serverDir(root: string, cfg: Config): string {
   return resolve(root, cfg.server.dir.replace(/\{version\}/g, cfg.minecraft.version))
+}
+
+/** 按当前 Minecraft 版本解析 java 可执行文件；null 表示用 PATH 里的 java */
+export function resolveJavaPath(cfg: Config): string | null {
+  const p = cfg.server.javaPath
+  if (!p) return null
+  if (typeof p === "string") return p
+  return p[cfg.minecraft.version] ?? p.default ?? null
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {

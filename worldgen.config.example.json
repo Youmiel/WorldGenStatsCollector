@@ -7,6 +7,7 @@
     "dir": ".server/{version}",
     "memoryMB": 2048,
     "javaPath": null,
+    "datapacks": [],
     "levelName": "world",
     "seed": "",
     "seedSource": null,

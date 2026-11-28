@@ -44,7 +44,7 @@
 | `loader` | `fabric` 或 `null` |
 | `seed` | 实际种子，字符串（超出 2^53 时不丢精度） |
 | `seedMode` | `explicit`（配置给了）/ `random`（服务端随机，已写回 `server.properties`） |
-| `dataPacks[]` | 地形包：`id`、`source`（`world` / `root`）、`enabled`、`sha256`（目录树逐文件哈希后汇总） |
+| `dataPacks[]` | 地形包：`id`（已去掉 `.disabled` 后缀）、`source`（`world` = 世界目录的 `datapacks/`，`server` = 服务端目录的 `datapacks/` 暂存区，`setup` 会复制进世界）、`enabled`、`sha256`（目录树逐文件哈希后汇总） |
 | `serverJarSha256` | 服务端 jar 哈希；读不到为 `null` |
 
 ### range 与 rangeByDimension
@@ -299,7 +299,7 @@
 | 字段 | 含义 |
 |---|---|
 | `chunks` / `structureStarts` | 扫描区块数 / 结构起点总数 |
-| `groups[].set` / `.dimension` / `.count` / `.setKnown` | 结构集合、维度、起点数、能否在服务端 jar 里找到该集合 |
+| `groups[].set` / `.dimension` / `.count` / `.setKnown` | 结构集合、维度、起点数、能否在结构集合表里找到该集合（表来自原版 jar、jar 无时的 datagen 报告、存档数据包，后者优先） |
 | `groups[].structureIds[]` | 集合内的变体 |
 | `groups[].meanNNBlocks` / `.meanNNChunks` | 每个起点到最近同集合起点的距离均值 |
 | `groups[].medianNNBlocks` / `.medianNNChunks` | 中位数 |
@@ -308,7 +308,7 @@
 | `groups[].minNNBlocks` / `.maxNNBlocks` | 极值；`maxNNBlocks` 是实测最大值，恒 `≥ p90` |
 | `groups[].reliable` | 分位数/方差是否可采信：最近邻样本数 `≥ minQuantileSamples`（当前 10）。为 `false` 时 `quantiles.*` 与 `varianceNN` 都是 `null`，不写 0 |
 | `groups[].trimmed` | `{ count, meanNNBlocks, meanNNChunks }`，去掉边界附近起点后的均值；范围受限时更接近真实间距 |
-| `groups[].configured` | `{ spacingChunks, separationChunks }`，来自结构集合定义 |
+| `groups[].configured` | `{ spacingChunks, separationChunks }`，来自结构集合定义；jar 里没有时用 datagen 报告，存档数据包（含对当前格式生效的 overlay）再覆盖，所以显示的是**实际生效**的间距 |
 | `groups[].densityPer1000Chunks` | 每 1000 个有地形区块的实例数；游荡撞见口径 |
 | `groups[].source` | `structure`（默认）或 `feature`；`feature` 行是没有 `structures.starts` 的地形特征（沙漠水井），由可疑方块的考古战利品表聚类成实例 |
 | `groups[].sampleBlocks` | 仅 `source = "feature"`：聚类用的可疑方块数 |

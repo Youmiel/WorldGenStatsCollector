@@ -2,13 +2,14 @@
 import { readFile, rm } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { loadConfig, serverDir, type Config, type PregenTarget } from "./lib/config.js"
+import { loadConfig, resolveJavaPath, serverDir, type Config, type PregenTarget } from "./lib/config.js"
 import { ensureInstaller, installServer, type InstalledServer } from "./lib/fabric.js"
 import { installMods } from "./lib/mods.js"
 import { ensureDir, exists, log, setLogLevel } from "./lib/util.js"
 import { MinecraftServer, dimensionDirs, tuneC2me, tuneChunky, vanillaServerJar, writeServerConfigs } from "./lib/server.js"
 import { runPregen } from "./lib/pregen.js"
 import { ensureWorldgenReports } from "./lib/datagen.js"
+import { collectPackSources, prepareDatapacks } from "./lib/datapacks.js"
 import { ensureSeed } from "./lib/seed.js"
 import { productionNames, resolveAnalyzers } from "./analyze/registry.js"
 import { describeArea } from "./analyze/range.js"
@@ -93,6 +94,14 @@ function serverLogPath(serverDir: string) {
   return join(serverDir, "wgs-server.log")
 }
 
+/**
+ * 建世界用的数据包源：配置里的显式路径 + 服务端目录下的 `datapacks/` 暂存区。
+ * 暂存区省得一层层翻到 `<world>/datapacks/`，原版服务端不读它，`setup` 会复制进世界目录。
+ */
+async function datapackSources(cfg: Config, srvDir: string): Promise<string[]> {
+  return collectPackSources(cfg.server.datapacks.map(p => resolve(ROOT, p)), join(srvDir, "datapacks"))
+}
+
 async function cmdSetup(cfg: Config, args: Args, disk: Config): Promise<InstalledServer> {
   cfg = await ensureSeed(cfg, disk, ROOT)
   // 世界已经生成过时，改配置不会重建已有区块；不提醒的话，下一次统计的 target.seed 会和预想不符
@@ -108,10 +117,12 @@ async function cmdSetup(cfg: Config, args: Args, disk: Config): Promise<Installe
   const mods = await installMods(cfg, srv.dir)
   await writeServerConfigs(cfg, srv.dir, { mods: mods.map(m => m.slug) })
   await ensureDir(join(srv.dir, "logs"))
+  // 首启会建世界，数据包必须在它之前就位；世界已存在时这里只做校验
+  await prepareDatapacks(await datapackSources(cfg, srv.dir), worldDir, { strict: false })
 
   if (!args["no-boot"]) {
     // 首启：生成 c2me.toml / chunky 配置，并验证服务端确实能起来
-    const server = new MinecraftServer({ dir: srv.dir, launcher: srv.launcher, memoryMB: cfg.server.memoryMB, javaPath: cfg.server.javaPath, javaArgs: cfg.server.javaArgs, logPath: serverLogPath(srv.dir) })
+    const server = new MinecraftServer({ dir: srv.dir, launcher: srv.launcher, memoryMB: cfg.server.memoryMB, javaPath: resolveJavaPath(cfg), javaArgs: cfg.server.javaArgs, logPath: serverLogPath(srv.dir) })
     try {
       log.info("首次启动以生成配置（不预生成）…")
       await server.start()
@@ -137,13 +148,15 @@ async function loadServer(cfg: Config): Promise<InstalledServer> {
 
 async function cmdPregen(cfg: Config): Promise<void> {
   const srv = await loadServer(cfg)
+  // 世界已存在时包改了也不会重建已有区块，这里不一致直接报错，避免生成口径混杂的新区块
+  await prepareDatapacks(await datapackSources(cfg, srv.dir), join(srv.dir, cfg.server.levelName), { strict: true })
   await tuneC2me(srv.dir, cfg.mods.c2meThreads, cfg.mods.c2mePriority)
   await tuneChunky(srv.dir, { updateInterval: 3 })
   const server = new MinecraftServer({
     dir: srv.dir,
     launcher: srv.launcher,
     memoryMB: cfg.server.memoryMB,
-    javaPath: cfg.server.javaPath,
+    javaPath: resolveJavaPath(cfg),
     javaArgs: cfg.server.javaArgs,
     logPath: serverLogPath(srv.dir),
   })
@@ -246,7 +259,11 @@ async function cmdAnalyze(cfg: Config): Promise<void> {
     .join(" | ")
   log.info(`统计范围：${areaDesc}`)
   const serverJar = await vanillaServerJar(srvDir, cfg.minecraft.version)
-  await ensureWorldgenReports(srvDir, serverJar, cfg.server.javaPath)
+  // 结构集合只有这两个分析器用；没启用它们就不必为此跑一次 java
+  const usesStructureSets = modules.some(m => m.name === "structure-spacing" || m.name === "structure-interior")
+  if (usesStructureSets) await ensureWorldgenReports(srvDir, serverJar, resolveJavaPath(cfg))
+  // 只读统计：包与建世界时不一致只警告，不中断
+  await prepareDatapacks(await datapackSources(cfg, srvDir), worldDir, { strict: false })
   const target = await buildTarget({ cfg, serverDir: srvDir, worldDir, serverJar })
   const results = await runAnalysis({ cfg, worldDir, outDir, areas, serverJar, target }, modules)
 

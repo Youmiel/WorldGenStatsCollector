@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto"
-import { createReadStream, type Dirent } from "node:fs"
-import { readdir, readFile, stat, writeFile } from "node:fs/promises"
+import { readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { readNBT } from "minecraft-block-reader"
 import type { Config } from "../lib/config.js"
+import { hashPath, listPacks, sha256File } from "../lib/datapacks.js"
 import { exists, log } from "../lib/util.js"
 
 /**
@@ -31,71 +30,15 @@ export interface TargetInfo {
   serverJarSha256: string | null
 }
 
-async function sha256File(path: string): Promise<string | null> {
-  try {
-    const h = createHash("sha256")
-    for await (const chunk of createReadStream(path)) h.update(chunk as Uint8Array)
-    return h.digest("hex")
-  } catch {
-    return null
-  }
-}
-
-/**
- * 目录树哈希：按名字排序后逐条喂「类型 + 相对路径 + 内容」，
- * 这样重命名文件和改内容都会变，且与文件系统遍历顺序无关。
- */
-export async function hashPath(path: string): Promise<string | null> {
-  try {
-    const st = await stat(path)
-    if (st.isFile()) return await sha256File(path)
-    if (!st.isDirectory()) return null
-    const h = createHash("sha256")
-    const walk = async (dir: string, rel: string) => {
-      const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
-      for (const e of entries) {
-        const abs = join(dir, e.name)
-        const r = rel ? `${rel}/${e.name}` : e.name
-        if (e.isDirectory()) {
-          h.update(`dir\0${r}\0`)
-          await walk(abs, r)
-        } else if (e.isFile()) {
-          h.update(`file\0${r}\0`)
-          h.update(await readFile(abs))
-        }
-      }
-    }
-    await walk(path, "")
-    return h.digest("hex")
-  } catch {
-    return null
-  }
-}
-
 /** 目录下每个 .zip 或目录算作一个数据包；`.disabled` 后缀表示未启用 */
 async function scanPacks(dir: string, source: DataPackInfo["source"]): Promise<DataPackInfo[]> {
-  let entries: Dirent[]
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-  const out: DataPackInfo[] = []
-  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    const disabled = /\.disabled$/i.test(e.name)
-    if (e.isDirectory()) {
-      out.push({ id: e.name, source, enabled: !disabled, sha256: await hashPath(join(dir, e.name)) })
-      continue
-    }
-    if (!e.isFile() || !/\.zip(\.disabled)?$/i.test(e.name)) continue
-    out.push({
-      id: e.name.replace(/\.disabled$/i, ""),
-      source,
-      enabled: !disabled,
-      sha256: await hashPath(join(dir, e.name)),
-    })
-  }
-  return out
+  // 与结构集合读取共用同一套包列表判定（包名、`.disabled` 后缀），两边口径必须一致
+  return Promise.all((await listPacks(dir)).map(async p => ({
+    id: p.id,
+    source,
+    enabled: p.enabled,
+    sha256: await hashPath(p.path),
+  })))
 }
 
 /**
