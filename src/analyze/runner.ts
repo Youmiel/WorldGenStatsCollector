@@ -6,6 +6,7 @@ import { Worker } from "node:worker_threads"
 import { read } from "minecraft-block-reader"
 import type { ChunkRef, Entity, World } from "minecraft-block-reader"
 import { dimensionDirs, dimensionEntityDirs } from "../lib/server.js"
+import { describeStructureSets, loadStructureSets } from "../lib/structure-sets.js"
 import type { Area, Config } from "../lib/config.js"
 import { chunkInArea } from "./range.js"
 import { readRegionChunkNbt } from "./chunk-nbt.js"
@@ -18,6 +19,16 @@ import type { Analyzer, AnalyzerContext, AnalyzerModule, AnalysisRunResult, Chun
 const ROOT = process.env.WGS_ROOT
   ? resolve(process.env.WGS_ROOT)
   : resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")
+
+/**
+ * 分析器产物的结果形状版本。
+ *
+ * - 2：`result` 按维度嵌套（v1 的扁平形态丢弃了维度信息）。
+ * - 3：`structure-spacing` / `structure-interior` 的 `set` 可为 `null`
+ *   （读不到结构集合表时不再回退成结构 id），并新增 `setKnown`。
+ *   这是**破坏性**变更：把 3 的产物当 2 读会把 `null` 当字符串或直接整行丢弃。
+ */
+export const SCHEMA_VERSION = 3
 
 export interface AnalyzeOptions {
   cfg: Config
@@ -702,7 +713,7 @@ export async function runAnalysis(opts: AnalyzeOptions, modules: AnalyzerModule[
     const payload = {
       analyzer: mod.name,
       description: mod.description,
-      schemaVersion: 2,
+      schemaVersion: SCHEMA_VERSION,
       generatedAt: new Date().toISOString(),
       target: opts.target,
       /** 全局汇总（各维度之和）；分维度明细见 rangeByDimension */
@@ -746,7 +757,7 @@ export async function runAnalysis(opts: AnalyzeOptions, modules: AnalyzerModule[
   }
 
   await writeFile(join(outDir, "summary.json"), JSON.stringify({
-    schemaVersion: 2,
+    schemaVersion: SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     target: opts.target,
     world: opts.worldDir,
@@ -757,6 +768,30 @@ export async function runAnalysis(opts: AnalyzeOptions, modules: AnalyzerModule[
     fieldDoc: fieldDoc ? FIELD_DOC_FILE : null,
     analyzers: results.map(r => ({ name: r.analyzer, ok: r.ok, error: r.error, durationMs: r.durationMs })),
   }, null, 2), "utf8")
+
+  // 结构集合清单：两个结构分析器内部也会读，但那份是 worker 线程的局部变量
+  // （`parallel` 默认 4），主线程是**冷缓存**，这里会重新读一遍 jar 与数据包 zip
+  // （只解目录项与 JSON，不扫区块，百毫秒量级）；冲突 WARN 因此可能打两遍。
+  // 之所以不在分析器里 `emit`：那会改变 `structure-spacing` 自身的 result 形状，
+  // 而下游需要的是独立一份、与两个分析器无关的清单。
+  // 下游（BingoItemGrading）需要它才能：
+  // - 拿到变体→集合映射（含未扫到实例的变体），不必手抄一份 TOML；
+  // - 知道哪些层读到了集合（`origin`），判断 configured 间距是否来自数据包 overlay；
+  // - 看到同结构被多集合声明的冲突与格式未知标记。
+  if (modules.some(m => m.name === "structure-spacing" || m.name === "structure-interior")) {
+    const index = await loadStructureSets(opts.serverJar ?? null, opts.worldDir)
+    await writeFile(join(outDir, "structure-sets.json"), JSON.stringify({
+      // 这是**本文件自己的**版本号，与 `SCHEMA_VERSION`（分析器产物的形状版本）
+      // 无关，两者独立演进——不要因为上面升到 3 就以为这里漏改。
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      target: opts.target,
+      ...describeStructureSets(index),
+    }, null, 2), "utf8")
+    if (index.conflicts.length || index.formatUnknown) {
+      log.warn("结构集合有冲突或格式未知，详见 structure-sets.json")
+    }
+  }
   log.info(`结果已写入 ${outDir}`)
   return results
 }

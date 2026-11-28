@@ -62,14 +62,21 @@ export function landmarkOwnerOf(loot: string): string | null {
  *
  * 下游 `structure_sets.toml` 的 `template_prefixes` 用 `desert_well/` →
  * `minecraft:desert_wells`，这里必须给集合名而不是变体名，`structure_density`
- * 才能按集合聚合。未登记的地标退回 `minecraft:<owner>`。
+ * 才能按集合聚合。
+ *
+ * **未登记的地标不给兜底名**。以前的 `?? \`minecraft:${owner}\`` 会拼出
+ * `minecraft:crystal_grotto` 这种单数名——它看起来完全合法，下游按集合名建映射
+ * 永远查不到（复数名），因为它是变体名，不提示也不报错。现在留 `null` +
+ * `known: false`，调用方把原始 feature 名写进 `structureIds`，由下游自己决定映射。
  */
 const LANDMARK_SETS: Record<string, string> = {
   desert_well: "minecraft:desert_wells",
 }
 
-export function landmarkSetId(owner: string): string {
-  return LANDMARK_SETS[owner] ?? `minecraft:${owner}`
+/** 地标的集合解析结果。`set` 为 null 时表示上游未登记，不是“没有集合”。 */
+export function landmarkSet(owner: string): { set: string | null, known: boolean } {
+  const set = LANDMARK_SETS[owner]
+  return set ? { set, known: true } : { set: null, known: false }
 }
 
 /** 地标实例聚类半径（方块）：同一实例的可疑方块相距不超过几格，不同实例至少隔一个区块 */

@@ -8,7 +8,7 @@ import { readRegionChunkNbt } from "../chunk-nbt.js"
 import { readJarJsonEntry } from "../../lib/jar.js"
 import { loadStructureSets, type StructureSetIndex } from "../../lib/structure-sets.js"
 import { clusterPoints, centroid, summariseNN, type Point } from "../nn.js"
-import { archaeologyOwner, landmarkOwnerOf, landmarkSetId, LANDMARK_CLUSTER_RADIUS } from "./landmarks.js"
+import { archaeologyOwner, landmarkOwnerOf, landmarkSet, LANDMARK_CLUSTER_RADIUS } from "./landmarks.js"
 
 /**
  * 结构内部：把一个结构起点展开成它的全部片段（`structures.starts[id].Children`），
@@ -94,7 +94,13 @@ interface Landmark {
 
 interface Stat {
   structure: string
+  /**
+   * 结构集合 id。读不到集合表时为 `null`——**不要**用结构 id 顶替：
+   * 那种名字看起来是集合、实际不是，下游按集合名查会落空。
+   */
   set: string | null
+  /** `set` 是真从集合表读到的，而不是退化的值 */
+  setKnown: boolean
   starts: number
   pieces: number
   pieceKinds: Map<string, number>
@@ -588,9 +594,11 @@ const analyzer: AnalyzerModule = {
     const statOf = (structure: string): Stat => {
       let s = stats.get(structure)
       if (!s) {
+        const owner = setIndex?.byStructure.get(structure) ?? null
         s = {
           structure,
-          set: setIndex?.byStructure.get(structure)?.id ?? null,
+          set: owner?.id ?? null,
+          setKnown: owner !== null,
           starts: 0,
           pieces: 0,
           pieceKinds: new Map(),
@@ -1141,6 +1149,8 @@ const analyzer: AnalyzerModule = {
             const out: Record<string, unknown> = {
               structure: stat.structure,
               set: stat.set,
+              /** `set` 是否来自结构集合表；false 时下游不应按集合名建映射 */
+              setKnown: stat.setKnown,
               starts: stat.starts,
               pieces: stat.pieces,
               piecesPerStart: perStart(stat.pieces),
@@ -1266,13 +1276,15 @@ const analyzer: AnalyzerModule = {
           const nn = summariseNN(centers)
           const coveredChunks = new Set(lm.points.map(p => `${Math.floor(p.x / 16)},${Math.floor(p.z / 16)}`)).size
           const containerTotal = [...lm.containers.values()].reduce((a, b) => a + b, 0)
-          const setId = landmarkSetId(shortId(lm.id))
+          // 未登记的地标没有集合名：`set` 留 null，原始 feature 名进 structureIds
+          const { set: setId, known: setKnown } = landmarkSet(shortId(lm.id))
           const blocksPerInstance = perInstance ?? (starts > 0 ? lm.blocks / starts : null)
           const density = terrainChunks > 0 ? starts / terrainChunks * 1000 : null
 
           landmarkRows.push({
             id: lm.id,
             set: setId,
+            setKnown,
             /** 实例数：可疑方块按 LANDMARK_CLUSTER_RADIUS 聚类后的组数（实测） */
             count: starts,
             /** 实测到的可疑方块数 */
@@ -1311,6 +1323,7 @@ const analyzer: AnalyzerModule = {
           landmarkStructureRows.push({
             structure: lm.id,
             set: setId,
+            setKnown,
             /** 实例数（聚类组数）。地标没有 structure start，starts 是实测实例数 */
             starts,
             pieces: starts,

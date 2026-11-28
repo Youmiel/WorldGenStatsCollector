@@ -12,7 +12,7 @@ import {
   MIN_QUANTILE_SAMPLES,
   type Point,
 } from "../nn.js"
-import { landmarkOwnerOf, landmarkSetId, LANDMARK_CLUSTER_RADIUS } from "./landmarks.js"
+import { landmarkOwnerOf, landmarkSet, LANDMARK_CLUSTER_RADIUS } from "./landmarks.js"
 
 /**
  * 结构间距：按结构集合（structure_set）统计各集合里结构起点之间的平均最近邻距离。
@@ -30,8 +30,14 @@ import { landmarkOwnerOf, landmarkSetId, LANDMARK_CLUSTER_RADIUS } from "./landm
  */
 
 interface Group {
-  set: string
+  /**
+   * 结构集合 id。读不到集合表时为 `null`——**不要**用结构 id 顶替：
+   * 那种名字看起来是集合、实际不是，下游按集合名查会「命中错的东西」或落空。
+   * 归组仍按 `dimension|setId ?? 结构id` 分开，`ids` 记实际结构 id。
+   */
+  set: string | null
   dimension: string
+  /** `set` 是真从集合表读到的（而不是按结构 id 分开归组） */
   known: boolean
   ids: Set<string>
   points: Point[]
@@ -122,11 +128,12 @@ const analyzer: AnalyzerModule = {
 
         for (const [id, s] of Object.entries(startsObj)) {
           const set = index.byStructure.get(id)
-          const setId = set?.id ?? id
-          if (only && !only.has(setId)) continue
+          const setId = set?.id ?? null
+          if (only && !only.has(setId ?? id)) continue
           const cx = typeof s?.ChunkX === "number" ? s.ChunkX : c.x
           const cz = typeof s?.ChunkZ === "number" ? s.ChunkZ : c.z
-          const key = `${dimension}|${setId}`
+          // 读不到集合时按结构 id 分开归组（不能把不同结构挤进同一个 null 组）
+          const key = `${dimension}|${setId ?? id}`
           let g = groups.get(key)
           if (!g) {
             g = { set: setId, dimension, known: Boolean(set), ids: new Set(), points: [] }
@@ -139,7 +146,7 @@ const analyzer: AnalyzerModule = {
       },
       async finalize(ctx) {
         const index = await ensureIndex(ctx)
-        const rows = [...groups.values()].sort((a, b) => a.dimension.localeCompare(b.dimension) || a.set.localeCompare(b.set)).map(g => {
+        const rows = [...groups.values()].sort((a, b) => a.dimension.localeCompare(b.dimension) || (a.set ?? "").localeCompare(b.set ?? "")).map(g => {
           const set: { spacing: number | null, separation: number | null } | null = index.byStructure.get([...g.ids][0]) ?? null
           const nn = g.points.length >= 2 ? nearestNeighbours(g.points) : []
           const m = mean(nn)
@@ -200,15 +207,17 @@ const analyzer: AnalyzerModule = {
 
         // 地形特征（沙漠水井）与结构同口径：把可疑方块聚成实例，实例中心当作「起点」。
         const landmarkRows = [...landmarkPoints.entries()].map(([owner, pts]) => {
-          const setId = landmarkSetId(owner)
-          if (only && !only.has(setId)) return null
+          // 未登记的地标没有集合名：`set` 留 null，`known=false`，
+          // 原始 feature 名（单数）放 `structureIds`，由下游自己映射。
+          const { set: setId, known } = landmarkSet(owner)
+          if (only && !only.has(setId ?? `minecraft:${owner}`)) return null
           const instances = clusterPoints(pts, LANDMARK_CLUSTER_RADIUS).map(centroid)
           const s = summariseNN(instances)
           return {
             set: setId,
             dimension,
             count: s.count,
-            setKnown: false,
+            setKnown: known,
             /** 集合里只有一个变体：feature 本身的 id */
             structureIds: [`minecraft:${owner}`],
             meanNNBlocks: s.meanNNBlocks,
@@ -230,7 +239,7 @@ const analyzer: AnalyzerModule = {
         }).filter((r): r is NonNullable<typeof r> => r !== null)
 
         const allRows = [...rows, ...landmarkRows]
-          .sort((a, b) => a.dimension.localeCompare(b.dimension) || a.set.localeCompare(b.set))
+          .sort((a, b) => a.dimension.localeCompare(b.dimension) || (a.set ?? "").localeCompare(b.set ?? ""))
 
         return {
           chunks,
@@ -248,7 +257,8 @@ const analyzer: AnalyzerModule = {
     const r = result as {
       structureStarts: number
       groups: {
-        set: string, dimension: string, count: number, setKnown: boolean,
+        /** `null` = 读不到结构集合表（无 jar / datagen 失败），按结构 id 分开归组 */
+        set: string | null, dimension: string, count: number, setKnown: boolean,
         meanNNChunks: number | null, meanNNBlocks: number | null, medianNNChunks: number | null,
         quantiles: { p25: number | null, p50: number | null, p75: number | null, p90: number | null },
         trimmed: { count: number, meanNNChunks: number, meanNNBlocks: number } | null,
@@ -261,17 +271,27 @@ const analyzer: AnalyzerModule = {
     lines.push(head)
     const fmt = (v: number | null) => (v === null ? "-" : String(Number(v.toFixed(2))))
     let trimmedUsed = false
+    let unknownSets = 0
     for (const g of r.groups) {
       const t = g.trimmed
       if (t) trimmedUsed = true
       const avg = t ? `${fmt(t.meanNNChunks)}*` : fmt(g.meanNNChunks)
       const avgBlocks = t ? `${fmt(t.meanNNBlocks)}*` : fmt(g.meanNNBlocks)
       const p90 = g.quantiles.p90 === null ? null : g.quantiles.p90 / 16
+      // `format()` 没有 try/catch，而 `set === null` 恰恰就是「读不到集合表」的场景
+      // （无 jar / datagen 失败 / jar 被删）——那正是本字段存在的原因，绝不能在这里抛。
+      // `setKnown` 为 false 时打 `?`：名字能用但来源可疑（理论上与 null 同时出现）。
+      const label = g.set === null ? "(集合未知)" : g.set
+      const mark = g.setKnown ? "" : "?"
+      if (!g.setKnown) unknownSets++
       lines.push(
-        `  ${g.set.padEnd(30)}${String(g.count).padStart(6)}${avg.padStart(16)}${avgBlocks.padStart(11)}${fmt(g.medianNNChunks).padStart(11)}${fmt(p90).padStart(11)}${fmt(g.configured?.spacingChunks ?? null).padStart(9)}`,
+        `  ${(label + mark).padEnd(30)}${String(g.count).padStart(6)}${avg.padStart(16)}${avgBlocks.padStart(11)}${fmt(g.medianNNChunks).padStart(11)}${fmt(p90).padStart(11)}${fmt(g.configured?.spacingChunks ?? null).padStart(9)}`,
       )
     }
     if (trimmedUsed) lines.push("  * 已去掉靠近统计范围边缘的起点（邻居可能在范围外）")
+    if (unknownSets) {
+      lines.push(`  ? ${unknownSets} 个分组读不到结构集合（按结构 id 归组），下游无法按集合聚合`)
+    }
     return lines
   },
 }

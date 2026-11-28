@@ -6,9 +6,12 @@ import { hashPath, listPacks, sha256File } from "../lib/datapacks.js"
 import { exists, log } from "../lib/util.js"
 
 /**
- * 产物头部标识（schemaVersion 2 的 `target`）：证明这批统计来自哪个版本、哪个种子、
- * 哪份地形数据包。下游按 `dataPacks[].sha256` 认包版本，包内容一改哈希就变，
+ * 产物头部标识：证明这批统计来自哪个版本、哪个种子、哪份地形数据包。
+ * 下游按 `dataPacks[].sha256` 认包版本，包内容一改哈希就变，
  * 所以哈希的是目录树内容，不是目录名。
+ *
+ * 只在形状本身变化时才在这里记版本（`SCHEMA_VERSION` 的注释里有演进史）；
+ * 这个字段自引入起没改过形状，所以这里不提版本号——写死的版本号一定会过期。
  */
 
 export interface DataPackInfo {

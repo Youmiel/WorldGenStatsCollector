@@ -17,16 +17,64 @@ export interface StructureSet {
   salt: number | null
 }
 
+/** 同一结构被多个集合声明时的一条冲突记录 */
+export interface StructureConflict {
+  structure: string
+  /** 涉及的集合；首个是生效的那个（先读到的） */
+  sets: string[]
+}
+
 export interface StructureSetIndex {
   sets: StructureSet[]
   /** 结构 id → 所属集合 */
   byStructure: Map<string, StructureSet>
+  /**
+   * 各层实际读到了多少集合（`jar 24` / `datagen 12` / `<包名> 2`），按应用顺序。
+   * 空数组 = 一层都没读到（调用方退回按结构 id 归组）。
+   */
+  origin: string[]
+  /**
+   * 同一结构被多个集合声明。按先读到的归组，冲突不丢但会列出——
+   * 数据包写错（同一结构塞进两个集合）时，否则只会表现为「归组与间距悄悄错一半」。
+   */
+  conflicts: StructureConflict[]
+  /**
+   * 读不到数据包格式（jar 的 `version.json` 缺 `pack_version`，或没有 jar）。
+   * 此时数据包的 overlay **全部不生效**，`configured.spacing` 退回基础包的值，
+   * 产物看起来完全正常——所以必须单独标记。
+   */
+  formatUnknown: boolean
 }
 
 /** 服务端目录下缓存 datagen 报告的子目录 */
 export const DATAGEN_DIRNAME = ".wgs-datagen"
 
-const EMPTY: StructureSetIndex = { sets: [], byStructure: new Map() }
+const EMPTY: StructureSetIndex = {
+  sets: [],
+  byStructure: new Map(),
+  origin: [],
+  conflicts: [],
+  formatUnknown: false,
+}
+
+/** 可序列化的诊断视图（产物用，不含 Map） */
+export function describeStructureSets(index: StructureSetIndex): {
+  origin: string[]
+  setCount: number
+  coveredStructures: number
+  conflicts: StructureConflict[]
+  formatUnknown: boolean
+  sets: StructureSet[]
+} {
+  return {
+    origin: index.origin,
+    setCount: index.sets.length,
+    coveredStructures: index.byStructure.size,
+    conflicts: index.conflicts,
+    formatUnknown: index.formatUnknown,
+    sets: [...index.sets].sort((a, b) => a.id.localeCompare(b.id)),
+  }
+}
 const cache = new Map<string, Promise<StructureSetIndex>>()
 
 /** jar / 数据包内的结构集合路径 */
@@ -259,10 +307,20 @@ export function loadStructureSets(jarPath: string | null | undefined, worldDir?:
     }
 
     // 第 3 层：存档数据包（只算启用的；`.disabled` 的包游戏不加载）
+    let formatUnknown = false
     if (worldDir) {
       const packs = (await listPacks(join(worldDir, "datapacks"))).filter(p => p.enabled)
       if (packs.length) {
         const format = jarPath ? await dataFormat(jarPath) : null
+        if (!format) {
+          // 没格式就判不出 overlay 生效范围，`overlayDirs()` 会一个也不返回。
+          // 这不会报错，只是 `configured.spacing` 悄悄退回基础包的值。
+          formatUnknown = true
+          log.warn(
+            `读不到数据包格式（${jarPath ? "jar 的 version.json 缺 pack_version" : "没有原版 jar"}）：`
+            + `${packs.length} 个数据包的 overlay 不会生效，configured 间距可能不是实际生效值`,
+          )
+        }
         for (const pack of packs) {
           try {
             const sets = await datapackSets(pack.path, format)
@@ -277,10 +335,30 @@ export function loadStructureSets(jarPath: string | null | undefined, worldDir?:
 
     const sets = [...byId.values()]
     const byStructure = new Map<string, StructureSet>()
-    // 同一结构理论上只属于一个集合；真撞车时保留先读到的，不重复计
-    for (const set of sets) for (const s of set.structures) if (!byStructure.has(s)) byStructure.set(s, set)
+    // 同一结构理论上只属于一个集合；真撞车时保留先读到的，不重复计，但列进 conflicts
+    const conflictSets = new Map<string, Set<string>>()
+    for (const set of sets) {
+      for (const s of set.structures) {
+        const owner = byStructure.get(s)
+        if (!owner) {
+          byStructure.set(s, set)
+          continue
+        }
+        if (owner.id === set.id) continue
+        const bucket = conflictSets.get(s) ?? new Set([owner.id])
+        bucket.add(set.id)
+        conflictSets.set(s, bucket)
+      }
+    }
+    const conflicts = [...conflictSets]
+      .map(([structure, ids]) => ({ structure, sets: [...ids] }))
+      .sort((a, b) => a.structure.localeCompare(b.structure))
+    if (conflicts.length) {
+      const sample = conflicts.slice(0, 5).map(c => `${c.structure}@${c.sets.join("/")}`).join("、")
+      log.warn(`${conflicts.length} 个结构被多个集合声明（按先读到的归组）：${sample}`)
+    }
     log.debug(`结构集合：${sets.length} 个，覆盖 ${byStructure.size} 种结构（${origin.join("；") || "无来源"}）`)
-    return { sets, byStructure }
+    return { sets, byStructure, origin, conflicts, formatUnknown }
   })()
   cache.set(key, task)
   return task

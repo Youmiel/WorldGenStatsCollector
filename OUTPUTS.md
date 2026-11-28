@@ -10,6 +10,8 @@
   - 维度文件结构与常规产物一致，`result` 只有那一个维度。
   - 维度文件写紧凑 JSON，主文件保留缩进。
 - `summary.json`：本次运行的元信息与分析器清单。
+- `structure-sets.json`：结构集合清单与诊断（来源层、冲突、格式是否可判）。
+  只在本次运行包含 `structure-spacing` 或 `structure-interior` 时产出。
 - `README.md`：本文件的副本，随产物一起交付；各分析器用 `fieldDoc` 指向它。
 - `*.png`：可视化图，由对应分析器在 `result.<维度>.visual` 里登记。
 
@@ -19,7 +21,7 @@
 |---|---|---|
 | `analyzer` | string | 分析器名，与文件名同名 |
 | `description` | string | 分析器的一句话职责 |
-| `schemaVersion` | number | 结果形状版本，当前为 `2`；不兼容变化时递增 |
+| `schemaVersion` | number | 结果形状版本，当前为 `3`（`2` = `result` 按维度嵌套；`3` = 结构行的 `set` 可为 `null` + 新增 `setKnown`）；不兼容变化时递增 |
 | `generatedAt` | string | 生成时间，ISO 8601 |
 | `target` | object | 这批数据来自哪个地形包与世界，见下 |
 | `range` | object | 本次统计范围，各维度汇总 |
@@ -73,6 +75,21 @@
 | `range` / `rangeByDimension` | 同通用外层 |
 | `fieldDoc` | 字段说明文件名，或 `null`（源文档缺失） |
 | `analyzers[]` | `{ name, ok, durationMs }` |
+
+## structure-sets.json
+
+结构集合表的快照与诊断。两个结构分析器内部都会读它，但那份是局部变量、不进入产物；
+下游（`BingoItemGrading` 等）需要它才能拿到「变体 → 集合」映射与间距的来源。
+
+| 字段 | 含义 |
+|---|---|
+| `schemaVersion` | 当前为 `1` |
+| `target` | 同通用外层 |
+| `origin` | 各层实际读到了多少集合，按应用顺序，如 `["jar 24", "FASBingoWorldgen 2"]`；空数组 = 一层都没读到 |
+| `setCount` / `coveredStructures` | 集合数 / 被集合覆盖的结构数 |
+| `conflicts[]` | 同一结构被多个集合声明：`{ structure, sets }`，`sets[0]` 是生效的那个（先读到的） |
+| `formatUnknown` | 读不到数据包格式（jar 的 `version.json` 缺 `pack_version`，或没有 jar）。为 `true` 时数据包的 **overlay 全部不生效**，`configured.spacing` 退回基础包的值 |
+| `sets[]` | `{ id, structures[], spacing, separation, salt }`，即集合定义原文 |
 
 ## biome-histogram
 
@@ -219,7 +236,7 @@
 |---|---|
 | `chunks` | 涉及结构的区块数 |
 | `scannedChunks` | 有地形的区块数（`extent` 非空）；piece 级密度与地标密度的分母，与 `structure-spacing.chunks` 同口径 |
-| `structures[].structure` / `.set` | 结构变体 ID 与所属结构集合 |
+| `structures[].structure` / `.set` / `.setKnown` | 结构变体 ID、所属结构集合、集合名是否来自集合表。`setKnown` 为 `false` 时 `set` 为 `null`（读不到集合表），**不要**拿结构 id 当集合名建映射 |
 | `structures[].starts` / `.pieces` / `.piecesPerStart` | 实例数 / 片段数 / 每实例片段数 |
 | `structures[].pieceKinds[]` | `{ piece, count, instances, perStart, share, perCoveredChunk, densityPer1000Chunks }`；`instances` 是含该 piece 的实例数，`densityPer1000Chunks` 的分母是 `scannedChunks` |
 | `structures[].templates[]` | `{ template, count, instances, perStart, share, perCoveredChunk, densityPer1000Chunks }`；硬编码部件结构为空数组 |
@@ -262,7 +279,8 @@
 | 字段 | 含义 |
 |---|---|
 | `id` | 地标 ID，如 `minecraft:desert_well` |
-| `set` | 结构集合 ID，如 `minecraft:desert_wells`（与下游 `template_prefixes` 对齐） |
+| `set` | 结构集合 ID，如 `minecraft:desert_wells`（与下游 `template_prefixes` 对齐）；**上游未登记的地标为 `null`**，不拼假集合名 |
+| `setKnown` | `set` 是否来自已登记的地标白名单；`false` 时 `set` 为 `null`，下游应自己按 `structureIds` 映射 |
 | `blocks` | 实测到的可疑方块数 |
 | `blocksPerInstance` | 每个实例含几个可疑方块，读自 jar 的 `worldgen/feature/<id>.json`（数含 `suspicious` 模板的子特征）；读不到用 `blocks / count` |
 | `count` | 实例数：可疑方块按 `LANDMARK_CLUSTER_RADIUS`（当前 8 格）聚类后的组数（实测） |
@@ -299,7 +317,7 @@
 | 字段 | 含义 |
 |---|---|
 | `chunks` / `structureStarts` | 扫描区块数 / 结构起点总数 |
-| `groups[].set` / `.dimension` / `.count` / `.setKnown` | 结构集合、维度、起点数、能否在结构集合表里找到该集合（表来自原版 jar、jar 无时的 datagen 报告、存档数据包，后者优先） |
+| `groups[].set` / `.dimension` / `.count` / `.setKnown` | 结构集合、维度、起点数、能否在结构集合表里找到该集合（表来自原版 jar、jar 无时的 datagen 报告、存档数据包，后者优先）。**读不到集合表时 `set` 为 `null`**（不再回退成结构 id），实际结构 id 见 `structureIds`；控制台摘要里那种行显示为 `(集合未知)?` |
 | `groups[].structureIds[]` | 集合内的变体 |
 | `groups[].meanNNBlocks` / `.meanNNChunks` | 每个起点到最近同集合起点的距离均值 |
 | `groups[].medianNNBlocks` / `.medianNNChunks` | 中位数 |
