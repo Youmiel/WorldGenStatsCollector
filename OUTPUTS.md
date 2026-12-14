@@ -5,7 +5,7 @@
 ## 文件布局
 
 - `<analyzer>.json`：常规产物，`result` 按维度嵌套。
-- `<analyzer>.<维度简写>.json`：`splitByDimension: true` 的分析器（`ore-stats`、`structure-interior`）按维度拆出的文件。
+- `<analyzer>.<维度简写>.json`：`splitByDimension: true` 的分析器（`biome-block-density`、`ore-stats`、`structure-interior`）按维度拆出的文件。
   - 主文件 `result` 为空对象，`resultFiles` 给「维度 → 文件名」映射。
   - 维度文件结构与常规产物一致，`result` 只有那一个维度。
   - 维度文件写紧凑 JSON，主文件保留缩进。
@@ -227,6 +227,129 @@
 | `sections[].chunks` | 该区段的区块数 |
 | `sections[].avgTotal` | 每区块该区段平均方块数，除以 4096 即实心占比 |
 | `sections[].blocks[]` | `{ id, avg, share }`；`avg` 的分母是该区段的 `chunks` |
+
+本分析器**没有群系轴**，只能回答「全维度平均」。需要群系级方块密度时用 `biome-block-density`。
+
+## biome-block-density
+
+按群系统计全部非空气方块的密度，并判定哪些方块可视为跨群系一致。
+
+群系归属口径与 `ore-stats` 相同：
+
+- 主世界 / 末地按地表群系：该列最高非空气方块处的群系
+- 下界按原地群系单元：方块自身所在位置的群系
+
+同一方块在本分析器与 `ore-stats` 里的群系级 `avgPerChunk` 相同：两者分母口径一样，都是该群系的等效区块数。
+
+### 三维密度
+
+主口径是**按 16 格区段分层**的三维密度：
+
+```
+density = 该方块在该 (群系, 区段) 的数量 / 该群系该区段的可挖固体数
+```
+
+即「每立方实心方块里含多少该方块」。分区段是必要的：
+
+- 矿石只生成在局部层位。用全柱体积作分母会把「柱子有多高」混进密度——山峰地表在 y 120+，煤矿层 y 0~192 紧贴地表；深海那根柱子大半是水。两者相比，煤矿密度差 2.46 倍，但那不是群系差异。
+- 分段后矿层内各群系的固体量相近，剩下的差异才是真群系差异（溶洞铜、恶地金、山地绿宝石）。
+
+`excludeFluids`（默认开启）让分母不计水与岩浆：流体占的体积挖不到东西，算进去会按水深稀释密度。
+
+实测效果（主世界 r=4096）：`end_stone` 跨群系极差从 123% 降到 1%，煤矿从 162% 降到中位 120%，金银石类降到 20%~30%。末地从「0 个一致性判定」变为 3 个。
+
+### 一致容差
+
+两级判据，优先级从高到低：
+
+1. **存在性**：某些可靠群系有该方块（`count >= minExistenceCount`）、某些一个都没有，则记 `uniform: false` 并标 `biomeSpecific: true`。
+   这一级专治稀有小矿：绿宝石只在山地生成，分段后每格不足 500 个，会被密度门槛滤光，但「山地有、其余全无」才是它最本质的特征。
+2. **密度**：逐区段比较各群系的三维密度，极差占比 `rangePct = (max - min) / mean × 100`；取所有区段的**中位数**与 `tolerancePct` 比。
+   用中位数而非最差段：层位交界（如深板岩与石头在 y=0 附近）的过渡高度因群系地形而异，那是单段局部效应，不该否定「其余各段都均匀」。
+
+若该方块没有任何区段能判定，退回二维（全柱）判定；二维样本也不足则记 `null`。
+
+容差取值依据（分段后极差的中位数）：深板岩族 14%~29%，`lapis_ore` 29%，`redstone_ore` 26%，基岩 3%；而真实群系差异的方块远高于此——黏土 565%、沙子 1181%、石头 196%、煤矿 120%。**30%** 落在两者之间。
+
+判定细则：
+
+- 区段参与判定需 `可挖固体数 >= minSectionSolid`（默认 2000），该方块在该段 `count >= minSectionCount`（默认 500）
+- `count` 为 0 的可靠群系**计入**比较，密度按 0 计。那表示该群系确实没有这种方块，不是采样不足
+- 参与比较的群系数少于 `minBiomes`（默认 5）时该段不参与
+- 所有参与区段全零时记 `null`：那是没有样本，不是「一致为 0」
+
+### 字段
+
+计数类字段只存**原始数量**，不再重复写密度：同一份数据换算成多种密度会让产物大几倍，且改动口径时两处容易不同步。
+
+| 字段 | 含义 |
+|---|---|
+| `blockIds` | 本维度出现过的全部方块 id，**字典序**。与内部编号无关，同一范围重跑逐字节一致 |
+| `blockKinds` | 方块种类数（= `blockIds.length`） |
+| `biomeBasis` | `surface`（按地表群系）/ `in-situ`（按方块所在群系单元） |
+| `excludeFluids` / `sections` | 分母是否排除流体 / 是否启用三维分解 |
+| `tolerancePct` / `minChunks` / `minCount` / `minBiomes` | 二维判定参数 |
+| `minSectionCount` / `minSectionSolid` / `minExistenceCount` | 三维判定与存在性判定参数 |
+| `chunks` | 扫描区块数 |
+| `totalEquivalent` | 全局密度的分母：`surface` 为总列数/256，`in-situ` 为 `chunks` |
+| `totalColumns` / `scannedSolid` / `blocksWithoutBiome` | 列数（`surface`）/ 可挖固体数（`in-situ`）/ 取不到群系的方块数（`in-situ`） |
+| `countedBlocks` | 参与计数的方块总数 |
+| `uniformBlocks` / `variableBlocks` / `undeterminedBlocks` | 判为一致 / 判为不一致 / 样本不足的方块种类数 |
+| `blocks[]` | 全维度每方块一行，按 `count` 降序（同量时按 id）。含判定结果与二维口径统计量，见下 |
+| `blocks[].id` / `.count` / `.avgPerChunk` / `.share` | 方块与全维度统计量，`avgPerChunk` 的分母是 `totalEquivalent`，`share` 的分母是全部方块数 |
+| `blocks[].biomeCount` | 该方块出现过的群系数（含面积不足的群系） |
+| `blocks[].samples` / `.mean` / `.min` / `.max` | 二维（全柱）口径的参与群系数与密度均值、极值 |
+| `blocks[].minBiome` / `.maxBiome` | 二维密度最低 / 最高的群系 |
+| `blocks[].rangePct` / `.cvPct` | 二维极差占比 / 变异系数占比（百分比） |
+| `blocks[].sectionSamples` | 参与三维判定的区段数 |
+| `blocks[].sectionRangeMedianPct` | 三维跨群系极差的中位数（%），**`uniform` 的密度判据** |
+| `blocks[].sectionRangePct` / `.worstSection` | 三维最差段极差（%）与所在区段起点 |
+| `blocks[].biomeSpecific` / `.presentIn` / `.absentIn` | 是否群系特异 / 达到存在性门槛的群系数 / 完全为 0 的群系数 |
+| `blocks[].uniform` | `true` 一致 / `false` 不一致 / `null` 样本不足 |
+| `biomes[].id` / `.chunkEquivalent` / `.chunks` / `.reliable` | 群系、二维密度分母、出现区块数、`reliable = chunkEquivalent >= minChunks` |
+| `biomes[].blocksTotal` | 本群系方块总数（计算 `share` 用） |
+| `biomes[].columns` / `.areaFraction` | `surface` 口径的列数与占比 |
+| `biomes[].solidBlocks` / `.volumeFraction` | `in-situ` 口径的方块数与占比 |
+| `biomes[].blocks[id]` | **方块 id → 数量**。只列非零项，未列出即 0 |
+| `biomes[].sections[].y` / `.yRange` / `.blocks` | 区段起点、闭区间 `[y, y+15]`、该段可挖固体数（三维密度的分母） |
+| `biomes[].sections[].items[id]` | **方块 id → 数量**。只列非零项 |
+| `crossBiome` | 二维 `rangePct` 的分布与三档计数，仅供参考 |
+| `sectionStats` | 各方块三维极差中位数的分布（`p10`/`p50`/`p90`），用于复核容差 |
+| `noise` | 开启 `diagnostics` 时的劈半噪声：同一群系按区块坐标哈希分成两半后的密度相对差，按样本量分档 |
+
+### 下游推导
+
+产物只给数量，密度一律由下游算：
+
+| 想要的量 | 公式 |
+|---|---|
+| 群系级平均密度（每区块） | `biomes[].blocks[id] / biomes[].chunkEquivalent` |
+| 方块占该群系比例 | `biomes[].blocks[id] / biomes[].blocksTotal` |
+| 三维密度（每立方实心方块） | `biomes[].sections[].items[id] / biomes[].sections[].blocks` |
+| 该方块在某段的每区块贡献 | `biomes[].sections[].items[id] / biomes[].chunkEquivalent` |
+| 全维度平均密度 | `blocks[].count / totalEquivalent` |
+
+下游取值顺序：需要与深度相关的准度时读 `biomes[].sections[].items`（三维）；只需一个代表值读 `biomes[].blocks`（群系级二维）；再退到 `blocks[]`（全维度级）。`uniform: true` 的方块可只取全维度值，省掉群系这一层。
+
+`biomeSpecific: true` 的方块不可用群系合并密度——它在部分群系完全不存在，平均出来的数字没有物理意义。
+
+### 参数
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `tolerancePct` | `30` | 跨群系一致容差（百分比） |
+| `biomeBasis` | `auto` | `auto` 按维度决定，或强制 `surface` / `in-situ` |
+| `excludeFluids` | `true` | 三维分母是否排除水与岩浆 |
+| `sections` | `true` | 是否输出三维分解；关闭后 `uniform` 退回二维判定，产物体积减半 |
+| `minChunks` | `200` | 群系面积可信阈值（等效区块数） |
+| `minCount` | `5000` | 二维判定时单群系所需的最少方块数 |
+| `minBiomes` | `5` | 判定一致所需的最少群系数 |
+| `minSectionCount` | `500` | 三维判定时该方块在单个区段所需的最少个数 |
+| `minSectionSolid` | `2000` | 区段参与三维判定的最少可挖固体数 |
+| `minExistenceCount` | `100` | 判「该群系确实有」的最少个数 |
+| `yMin` / `yMax` | — | 只统计该高度范围的方块 |
+| `diagnostics` | `false` | 输出劈半噪声分布，用于复核容差 |
+| `top` | `10` | 控制台摘要列出的群系数 |
 
 ## structure-interior
 

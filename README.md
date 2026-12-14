@@ -142,7 +142,7 @@ export default {
 - `chunk.rawNbt(["structures"])` 读完整区块 NBT：reader 的 `nbt()` 只保留 sections 等白名单根键，structures、Heightmaps 这类字段要用这条通道（`ctx.runtime.serverJar` 指向原版 jar，可读数据包 JSON）。
 - `ctx.emit(key, value)` 累积字段，`ctx.log(...)` 输出到控制台，`params` 是配置透传。
 - `dimensions` 声明口径只对某些维度成立时用（例如 `lava-lakes` 的 `yThreshold` 是主世界高度）。不适用的维度不会建实例、`result` 里也不会有该键，只在 `unsupported` 留一条原因；下游看到「键缺失」就读作口径不适用，不会误当成 0。
-- `splitByDimension: true` 让产物按维度拆文件（`ore-stats` 与 `structure-interior` 用，单维度内容量大）。开启后主文件只含元信息 + `resultFiles`（维度 → 文件名映射），每个维度另写一个 `<名字>.<维度>.json`，其结构与常规产物完全一致但 `result` 只含那一个维度。维度文件用无缩进的紧凑 JSON（体积翻倍不值得），主文件保留缩进便于人读。
+- `splitByDimension: true` 让产物按维度拆文件（`biome-block-density`、`ore-stats` 与 `structure-interior` 用，单维度内容量大）。开启后主文件只含元信息 + `resultFiles`（维度 → 文件名映射），每个维度另写一个 `<名字>.<维度>.json`，其结构与常规产物完全一致但 `result` 只含那一个维度。维度文件用无缩进的紧凑 JSON（体积翻倍不值得），主文件保留缩进便于人读。
 - 一个分析器抛错不影响同批其它分析器：抛错后该维度后续区块不再调用它，其它分析器照常跑。错误写进 `errors`。
 
 运行循环的顺序是「维度 → region → 区块 → 分析器」。同一个区块只解码一次，各分析器通过 `ChunkHandle` 的 memo 共用同一份 `grid` / `blocks` / `extent` 结果。
