@@ -234,12 +234,16 @@
 
 按群系统计全部非空气方块的密度，并判定哪些方块可视为跨群系一致。
 
-群系归属口径与 `ore-stats` 相同：
+群系归属口径（`biomeBasis`，默认 `auto`）：
 
-- 主世界 / 末地按地表群系：该列最高非空气方块处的群系
-- 下界按原地群系单元：方块自身所在位置的群系
+- 主世界 / 下界（默认 `in-situ`）：按方块自身所在位置的三维群系单元归属。主世界 1.18+
+  的群系由 multi-noise 三维决定（`dripstone_caves` / `lush_caves` / `deep_dark` 等洞穴群系
+  与地表群系可在同一列共存），按列归属会把洞穴方块摊进地表群系、且洞穴群系没有自己的行；
+  下界本来就是 4³ 单元三维分布
+- 末地（默认 `surface`）：按该列地表（最高非空气方块）处的群系归属，保留 `areaFraction`
+- 显式 `surface` / `in-situ` 可覆盖默认
 
-同一方块在本分析器与 `ore-stats` 里的群系级 `avgPerChunk` 相同：两者分母口径一样，都是该群系的等效区块数。
+指定相同的 `biomeBasis` 时，同一方块在本分析器与 `ore-stats` 里的群系级 `avgPerChunk` 相同：两者分母口径一样，都是该群系的等效区块数。
 
 ### 三维密度
 
@@ -286,7 +290,7 @@ density = 该方块在该 (群系, 区段) 的数量 / 该群系该区段的可�
 |---|---|
 | `blockIds` | 本维度出现过的全部方块 id，**字典序**。与内部编号无关，同一范围重跑逐字节一致 |
 | `blockKinds` | 方块种类数（= `blockIds.length`） |
-| `biomeBasis` | `surface`（按地表群系）/ `in-situ`（按方块所在群系单元） |
+| `biomeBasis` | `surface`（按地表群系）/ `in-situ`（按方块所在群系单元，默认） |
 | `excludeFluids` / `sections` | 分母是否排除流体 / 是否启用三维分解 |
 | `tolerancePct` / `minChunks` / `minCount` / `minBiomes` | 二维判定参数 |
 | `minSectionCount` / `minSectionSolid` / `minExistenceCount` | 三维判定与存在性判定参数 |
@@ -338,7 +342,7 @@ density = 该方块在该 (群系, 区段) 的数量 / 该群系该区段的可�
 | 参数 | 默认 | 含义 |
 |---|---|---|
 | `tolerancePct` | `30` | 跨群系一致容差（百分比） |
-| `biomeBasis` | `auto` | `auto` 按维度决定，或强制 `surface` / `in-situ` |
+| `biomeBasis` | `auto` | `auto`：主世界/下界 `in-situ`（三维群系单元）、末地 `surface`；或强制 `surface` / `in-situ` |
 | `excludeFluids` | `true` | 三维分母是否排除水与岩浆 |
 | `sections` | `true` | 是否输出三维分解；关闭后 `uniform` 退回二维判定，产物体积减半 |
 | `minChunks` | `200` | 群系面积可信阈值（等效区块数） |

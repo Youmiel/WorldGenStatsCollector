@@ -12,11 +12,14 @@ import type { Analyzer, AnalyzerModule, ChunkHandle } from "../types.js"
  * 混进密度：山峰地表在 y 120+，煤矿层紧贴地表；深海那根柱子大半是水。
  * 实测分段后 `end_stone` 跨群系极差从 123% 降到 1%，煤矿从 162% 降到中位 120%。
  *
- * 群系归属口径与 `ore-stats` 一致（`biomeBasis`）：
- * - `surface`（主世界 / 末地）：群系取该列地表（最高非空气方块）处的群系。
- *   方块按所在列的地表群系归属，回答「站在这个群系的表面往下挖能挖到什么」。
- * - `in-situ`（下界）：群系取方块自身所在位置的群系单元。下界群系按 4³ 单元
- *   三维分布，同一列可穿过多个群系，按列的口径不成立。
+ * 群系归属口径（`biomeBasis`，默认 `auto`）：
+ * - 主世界 / 下界（默认 `in-situ`）：群系取方块自身所在位置的群系单元。主世界 1.18+
+ *   的群系由 multi-noise 三维决定（洞穴群系与地表群系可在同一列共存），按列归属会把
+ *   洞穴方块摊进地表群系、洞穴群系则没有自己的行；下界本来就是按 4³ 单元三维分布。
+ * - 末地（默认 `surface`）：群系取该列地表（最高非空气方块）处的群系，方块按所在列
+ *   的地表群系归属，保留 `areaFraction` 供到达成本使用。
+ * - 显式 `surface` / `in-situ` 覆盖上面两条。`surface` 回答「站在这个群系的表面往下挖
+ *   能挖到什么」，`in-situ` 回答「这个三维群系单元里有什么」。
  *
  * 密度分母：
  * - `surface`：`chunkEquivalent = 地表列数 / 256`，即该群系占的等效区块面积。
@@ -46,7 +49,7 @@ import type { Analyzer, AnalyzerModule, ChunkHandle } from "../types.js"
  *   minExistenceCount?: number  判「该群系确实有」的最少个数（默认 100）
  *   excludeFluids?: boolean  三维分母是否排除水与岩浆（默认 true）
  *   sections?: boolean     是否输出三维分解（默认 true）
- *   biomeBasis?: string    auto（默认，按维度决定）/ surface / in-situ
+ *   biomeBasis?: string    auto（默认：主世界/下界 in-situ、末地 surface）/ surface / in-situ
  *   yMin?, yMax?: number   只统计该高度范围内的方块
  *   diagnostics?: boolean  是否输出劈半噪声与跨群系波动分布（默认 false）
  *   top?: number           控制台摘要列出的群系数（默认 10）
@@ -345,11 +348,13 @@ const analyzer: AnalyzerModule = {
         const dim = session.dimension.replace(/^minecraft:/, "")
         if (dim === dimension) return
         dimension = dim
-        // 群系由 2D 噪声决定（主世界/末地，每列一个地表群系）→ surface；
-        // 下界群系按 4³ 单元三维分布 → in-situ。显式参数优先。
+        // 主世界 1.18+ 的群系是三维 multi-noise（洞穴群系与地表群系同列共存），
+        // 下界群系按 4³ 单元三维分布 → 默认 in-situ。
+        // 末地群系主要由 x/z 决定，默认 surface（保留 areaFraction 供到达成本用）。
+        // 显式参数优先。
         basis = basisParam === "surface" || basisParam === "in-situ"
           ? basisParam
-          : dim === "the_nether" ? "in-situ" : "surface"
+          : dim === "the_end" ? "surface" : "in-situ"
       },
       async onChunk(c: ChunkHandle) {
         const ext = await c.extent()
