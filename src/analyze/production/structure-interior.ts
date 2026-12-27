@@ -113,6 +113,14 @@ interface Stat {
   piecesWithoutTemplate: number
   coveredChunks: number
   cells: number
+  /** 有片段 BB 的实例数（`unionExtent` 有定义的起点），三维尺寸的分母 */
+  sizedStarts: number
+  /** 各实例全部片段 BB 并集的三维跨度（X/Y/Z 格数）之和 */
+  sizeXSum: number
+  sizeYSum: number
+  sizeZSum: number
+  /** 各实例片段 BB 并集的外接长方体体积（X×Y×Z，格³）之和 */
+  bboxVolumeSum: number
   blockTotal: number
   blocks: Map<string, number>
   containers: Map<string, number>
@@ -412,6 +420,29 @@ function parseStart(structure: string, raw: Record<string, unknown>, fallbackX: 
 }
 
 /**
+ * 实例全部片段 BB 的并集外接长方体尺寸（X/Y/Z，闭区间 → 端点数 +1）。
+ *
+ * 与 `cells`（BB 并集内的实际体素数，重叠片段只计一次）是两个量：
+ * 结构不是立方体，**平均尺寸的乘积不等于平均体积**，必须分别累计；
+ * 空片段返回 `null`，不按 0 计入均值。
+ */
+function unionExtent(pieces: ParsedPiece[]): { x: number, y: number, z: number } | null {
+  if (!pieces.length) return null
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity
+  let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
+  for (const piece of pieces) {
+    const bb = piece.bb
+    if (bb[0] < x0) x0 = bb[0]
+    if (bb[1] < y0) y0 = bb[1]
+    if (bb[2] < z0) z0 = bb[2]
+    if (bb[3] > x1) x1 = bb[3]
+    if (bb[4] > y1) y1 = bb[4]
+    if (bb[5] > z1) z1 = bb[5]
+  }
+  return { x: x1 - x0 + 1, y: y1 - y0 + 1, z: z1 - z0 + 1 }
+}
+
+/**
  * `References[id]` 是一个 **ChunkPos 列表**：`[x0, z0, x1, z1, ...]`（每对是低 32 位 x、高 32 位 z）。
  *
  * 一个区块可能同时被**多个同类型结构实例**覆盖（试炼密室半径很大），这时长度是 4.
@@ -468,6 +499,8 @@ const analyzer: AnalyzerModule = {
     perStart: "per_start",
     share: "percent",
     volume: "block",
+    size: "block",
+    bboxVolume: "block",
     covered: "chunk",
     containersPerDungeon: "per_dungeon",
     containerTotal: "count",
@@ -608,6 +641,11 @@ const analyzer: AnalyzerModule = {
           piecesWithoutTemplate: 0,
           coveredChunks: 0,
           cells: 0,
+          sizedStarts: 0,
+          sizeXSum: 0,
+          sizeYSum: 0,
+          sizeZSum: 0,
+          bboxVolumeSum: 0,
           blockTotal: 0,
           blocks: new Map(),
           containers: new Map(),
@@ -779,6 +817,15 @@ const analyzer: AnalyzerModule = {
           const stat = statOf(s.structure)
           stat.starts++
           stat.pieces += s.pieces.length
+          // 三维尺寸按完整片段的 BB 并集算，不受扫描边界截断影响（jigsaw BB 是绝对坐标）。
+          const extent = unionExtent(s.pieces)
+          if (extent) {
+            stat.sizedStarts++
+            stat.sizeXSum += extent.x
+            stat.sizeYSum += extent.y
+            stat.sizeZSum += extent.z
+            stat.bboxVolumeSum += extent.x * extent.y * extent.z
+          }
           // 同一实例里同一 piece/模板出现多次时，`instances` 只记一次——它回答
           // 「多少比例的实例带这段」，与 piece 总数不是一回事。
           const seenPieces = new Set<string>()
@@ -1162,6 +1209,22 @@ const analyzer: AnalyzerModule = {
               coveredChunks: stat.coveredChunks,
               volume: stat.cells,
               volumePerStart: perStart(stat.cells),
+              /**
+               * 三维尺寸：各实例全部片段 BB 并集的 X/Y/Z 跨度（闭区间，格）。
+               * 分母是 `sizedStarts`（有片段 BB 的实例数）；与 `volumePerStart` 是
+               * 两个量——结构不是立方体，**平均尺寸的乘积不等于平均体积**，不能
+               * 用体积的立方根反推尺寸，也不能用尺寸乘积顶替体积。
+               */
+              sizeX: stat.sizeXSum,
+              sizeY: stat.sizeYSum,
+              sizeZ: stat.sizeZSum,
+              sizedStarts: stat.sizedStarts,
+              sizeXPerStart: stat.sizedStarts > 0 ? stat.sizeXSum / stat.sizedStarts : null,
+              sizeYPerStart: stat.sizedStarts > 0 ? stat.sizeYSum / stat.sizedStarts : null,
+              sizeZPerStart: stat.sizedStarts > 0 ? stat.sizeZSum / stat.sizedStarts : null,
+              /** 每实例片段 BB 并集的外接长方体体积（X×Y×Z，格³）之和与均值 */
+              bboxVolume: stat.bboxVolumeSum,
+              bboxVolumePerStart: stat.sizedStarts > 0 ? stat.bboxVolumeSum / stat.sizedStarts : null,
               blockTotal,
               blockKinds: all.length,
               blocks: Object.fromEntries(all.slice(0, topBlocks).map(b => [b.id, b.count])),
@@ -1398,13 +1461,14 @@ const analyzer: AnalyzerModule = {
           missingOwnerLoot: mapObj(missingOwnerLoot),
           /** 地形特征类地标（无 start、无 BB），靠可疑方块的考古战利品表识别 */
           landmarks: landmarkRows,
-          note: "体积为 BB 并集内的方体数（重叠片段只计一次）；方块按 BB 与区块求交归属到结构，多结构重叠处各自计入；容器/战利品表/刷怪笼的归属优先看战利品表（表由结构模板与 processor 决定，是数据事实），在表所指结构里取最近实例；有表但表未收录、或表被多种结构共用的（chests/simple_dungeon 同时是矿井与地牢的箱子），退回就近归属；刷怪笼按「方块|怪物」分开统计；dungeons 是地牢（monster room，非 jigsaw 结构、没有 start 与 BB），以结构外的刷怪笼为锚点、8 格内的容器归入同一间（地牢判定优先于战利品表归属）；dungeons.byDepth 按锚点高度拆分（shallow = y >= 0 的 monster_room，deep = y < 0 的 monster_room_deep），两组的 count 相加等于顶层 count；地牢没有片段 BB，扫不到房间边界，故 avgVolume 为 null（口径适用但未测）；landmarks 是地形特征（placed feature，如沙漠水井），不写 structures.starts、没有 BB，只能靠考古战利品表识别；同一批数据也以 structure 行写入 structures（source=feature，starts 是可疑方块按 LANDMARK_CLUSTER_RADIUS 聚类出的实例数，nearest 是实例中心之间的最近邻分布），让下游与普通结构同口径读取；blocks 是实测方块数、blocksPerInstance 读自 jar 的 feature 定义、count 是实测实例数；missingOwnerLoot 是「表说明属于某结构、但该结构在本范围内没有实例」的方块数，通常意味着范围没覆盖到那座结构；unassigned 是连就近归属都失败的部分。容器有两种分母：containersPerStart 的分母是 starts（专程去一处），containersPerCoveredChunk 的分母是 coveredChunks（游荡撞见），两者相差每处平均覆盖区块数倍，不可混用；truncatedStarts 是片段伸出扫描边界的实例数，它们的容器只统计到一部分，会使 containersPerStart 偏低",
+          note: "体积为 BB 并集内的方体数（重叠片段只计一次）；三维尺寸 sizeX/Y/Z 为片段 BB 并集跨度（闭区间，分母 sizedStarts），bboxVolume 为外接长方体体积——平均尺寸的乘积不等于平均体积，两者分别给；方块按 BB 与区块求交归属到结构，多结构重叠处各自计入；容器/战利品表/刷怪笼的归属优先看战利品表（表由结构模板与 processor 决定，是数据事实），在表所指结构里取最近实例；有表但表未收录、或表被多种结构共用的（chests/simple_dungeon 同时是矿井与地牢的箱子），退回就近归属；刷怪笼按「方块|怪物」分开统计；dungeons 是地牢（monster room，非 jigsaw 结构、没有 start 与 BB），以结构外的刷怪笼为锚点、8 格内的容器归入同一间（地牢判定优先于战利品表归属）；dungeons.byDepth 按锚点高度拆分（shallow = y >= 0 的 monster_room，deep = y < 0 的 monster_room_deep），两组的 count 相加等于顶层 count；地牢没有片段 BB，扫不到房间边界，故 avgVolume 为 null（口径适用但未测）；landmarks 是地形特征（placed feature，如沙漠水井），不写 structures.starts、没有 BB，只能靠考古战利品表识别；同一批数据也以 structure 行写入 structures（source=feature，starts 是可疑方块按 LANDMARK_CLUSTER_RADIUS 聚类出的实例数，nearest 是实例中心之间的最近邻分布），让下游与普通结构同口径读取；blocks 是实测方块数、blocksPerInstance 读自 jar 的 feature 定义、count 是实测实例数；missingOwnerLoot 是「表说明属于某结构、但该结构在本范围内没有实例」的方块数，通常意味着范围没覆盖到那座结构；unassigned 是连就近归属都失败的部分。容器有两种分母：containersPerStart 的分母是 starts（专程去一处），containersPerCoveredChunk 的分母是 coveredChunks（游荡撞见），两者相差每处平均覆盖区块数倍，不可混用；truncatedStarts 是片段伸出扫描边界的实例数，它们的容器只统计到一部分，会使 containersPerStart 偏低",
           totals: {
             structures: rows.length + landmarkStructureRows.length,
             starts: totalStarts + landmarkStructureRows.reduce((a, r) => a + (r.starts as number), 0),
             pieces: rows.reduce((a, r) => a + (r.pieces as number), 0)
               + landmarkStructureRows.reduce((a, r) => a + (r.pieces as number), 0),
             volume: rows.reduce((a, r) => a + ((r.volume as number | null) ?? 0), 0),
+            bboxVolume: rows.reduce((a, r) => a + ((r.bboxVolume as number | null) ?? 0), 0),
           },
         }
       },
@@ -1417,6 +1481,8 @@ const analyzer: AnalyzerModule = {
       structures: {
         structure: string, starts: number, pieces: number, piecesPerStart: number,
         volume: number, volumePerStart: number, blockKinds: number, coveredChunks: number,
+        sizeXPerStart: number | null, sizeYPerStart: number | null, sizeZPerStart: number | null,
+        bboxVolumePerStart: number | null,
         containers: Record<string, number>, containerTotal: number,
         containersPerStart: number | null, containersPerCoveredChunk: number | null,
         truncatedStarts: number,
@@ -1444,10 +1510,13 @@ const analyzer: AnalyzerModule = {
       const lootTop = Object.entries(s.lootTables).sort((a, b) => b[1] - a[1])[0]
       const entTop = Object.entries(s.entities).sort((a, b) => b[1] - a[1])[0]
       const spawnTop = Object.entries(s.spawners).sort((a, b) => b[1] - a[1])[0]
+      const size = [s.sizeXPerStart, s.sizeYPerStart, s.sizeZPerStart].every(v => typeof v === "number")
+        ? `  尺寸 ${fx(s.sizeXPerStart!)}×${fx(s.sizeYPerStart!)}×${fx(s.sizeZPerStart!)}/起`
+        : ""
       lines.push(
         `  ${s.structure.replace("minecraft:", "").padEnd(24)}`
         + ` 起点 ${String(s.starts).padStart(4)}  片段 ${String(s.pieces).padStart(5)}（${fx(s.piecesPerStart)}/起）`
-        + `  体积 ${String(s.volume).padStart(9)}（${fx(s.volumePerStart)}/起）  方块种 ${String(s.blockKinds).padStart(3)}`,
+        + `  体积 ${String(s.volume).padStart(9)}（${fx(s.volumePerStart)}/起）${size}  方块种 ${String(s.blockKinds).padStart(3)}`,
       )
       const parts: string[] = []
       if (lootTop) parts.push(`战利品 ${lootTop[0].replace("minecraft:", "")}×${lootTop[1]}`)

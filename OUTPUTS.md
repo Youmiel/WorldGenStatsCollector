@@ -369,7 +369,11 @@ density = 该方块在该 (群系, 区段) 的数量 / 该群系该区段的可�
 | `structures[].templates[]` | `{ template, count, instances, perStart, share, perCoveredChunk, densityPer1000Chunks }`；硬编码部件结构为空数组 |
 | `structures[].piecesWithoutTemplate` | 没有模板路径的片段数（矿井、要塞这类硬编码部件） |
 | `structures[].coveredChunks` | 被该结构覆盖的区块数，`containersPerCoveredChunk` 的分母 |
-| `structures[].volume` / `.volumePerStart` | BB 并集内的方体数（重叠片段只计一次） |
+| `structures[].volume` / `.volumePerStart` | BB 并集内的方体数（重叠片段只计一 次），即实际占地体素数 |
+| `structures[].sizeX` / `.sizeY` / `.sizeZ` | 各实例全部片段 BB 并集的 X/Y/Z 跨度（闭区间，端点差 +1）之和 |
+| `structures[].sizedStarts` | 有片段 BB 的实例数（`size*PerStart` 与 `bboxVolumePerStart` 的分母；无片段 BB 的实例不计） |
+| `structures[].sizeXPerStart` / `.sizeYPerStart` / `.sizeZPerStart` | 每处平均三维尺寸（格）。**与 `volumePerStart` 是两个量**：结构不是立方体，平均尺寸的乘积不等于平均体积，不能用体积立方根反推尺寸，也不能用尺寸乘积顶替体积 |
+| `structures[].bboxVolume` / `.bboxVolumePerStart` | 每实例 BB 并集外接长方体体积（X×Y×Z，格³）之和 / 每处均值；与 `volume`（并集内实际体素数）分开计 |
 | `structures[].blockTotal` / `.blockKinds` / `.blocks` | 方块总数 / 种类数 / 截断到 `topBlocks` 的明细 |
 | `structures[].blocksTruncated` | 被截掉的方块种类数 |
 | `structures[].containers` / `.containerTotal` | 容器按类型计数 / 总数 |
@@ -390,7 +394,7 @@ density = 该方块在该 (群系, 区段) 的数量 / 该群系该区段的可�
 | `unassigned` | 就近归属也失败的容器/战利品表/刷怪笼 |
 | `missingOwnerLoot` | 战利品表说明属于某结构、但该结构在本范围内没有实例的方块数（通常意味着范围没覆盖到那座结构） |
 | `landmarks[]` | 地形特征类地标（无 start、无 BB），见下 |
-| `totals` | 各结构汇总：`structures`、`starts`、`pieces`、`volume` |
+| `totals` | 各结构汇总：`structures`、`starts`、`pieces`、`volume`、`bboxVolume` |
 
 `pieces` 由 `structures.starts` 的 `Children` 展开（`BB` 是体素包围盒）；`structures.References` 记录每个区块参与了哪些实例，同一区块可以同时属于多个同类型实例。
 
